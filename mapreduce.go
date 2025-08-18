@@ -6,69 +6,125 @@ import (
 	"log"	
 	"os"	
 	"sync"	
+	"strings"
 )
 
 type Task struct {
-	filename string
+	line string
 }
 
-func main(r) {
+func main() {
 	filename := "input.txt"
 
 	numMappers := 3
 	numReducers := 2
 
-	mapTask := make(chan Task, numMappers)
+	mapTasks := make(chan Task, numMappers)
 	intermediateData := make(chan map[string]int, numMappers)
-	reduceTasks := make(chan map[string]int, numReducers)
 
-	var wa sync.WaitGroup
+	var wgMappers sync.WaitGroup
+	var wgReducers sync.WaitGroup
 
 	for i := 0; i < numMappers; i++ {
-		wg.Add(1)
-		go mapper(mapTasks, intermediateData, &wg)
+		wgMappers.Add(1)
+		go mapper(mapTasks, intermediateData, &wgMappers)
 	}
 
-	go shuffler(intermediateData, reduceTasks, numMappers)
+	go func() {
+		wgMappers.Wait()
+		close(intermediateData)
+	}()
+
+	reduceChans := make([]chan map[string]int, numReducers)
+	for i := 0; i < numReducers; i++ {
+		reduceChans[i] = make(chan map[string]int, 10)
+	}
+
+	go shuffler(intermediateData, reduceChans)
 
 	for i := 0; i < numReducers; i++ {
-		wg.Add(1)
-		go reducer(reduceTasks, &wg)
+		wgReducers.Add(1)
+		go reducer(reduceChans[i], &wgReducers)
 	}
+
+	file, err := os.Open(filename)
+	if err != nil {
+		log.Fatalf("failed to open file: %s", err)
+	} 
+
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		mapTasks <- Task{line: scanner.Text()}
+	}
+	close(mapTasks)
+
+	wgReducers.Wait()
+
+	fmt.Println("mapreduce ended")
 }
 
-func mapper(task <-chan Task, intermeditateData chan<- map[string]int, wg *sync.WaitGroup) {
+func mapper(tasks <-chan Task, intermediateData chan<- map[string]int, wg *sync.WaitGroup) {
 	defer wg.Done()
 
 	for task := range tasks {
-		file, err := os.Open(task.filename)
-		if err != nil {
-			log.Fatalf("failed to open file: %s", err)
-		}
-		defer file.Close()
-
-		scanner := bufio.NewScanner(file)
 		counts := make(map[string]int)
-		for scanner.Scan() {
-			line := scanner.Text()
-			words := strings.Fields(line)
-			for _, word := range words {
-				counts[word]++
-			}
+		words := strings.Fields(task.line)
+		
+		for _, word := range words {
+			counts[word]++
 		}
+	
 		intermediateData <- counts
 	}
 }
 	
 
-func shuffler(intermediateData <-chan map[string]int, reduceTasks chan<- map[string]int, numMappers int) {
-	aggregateData := make(map[string]int)
+func shuffler(intermediateData <-chan map[string]int, reduceChans []chan map[string]int) {
+	for data := range intermediateData {
+		partitioned := make([]map[string]int, len(reduceChans))
+		for i := range partitioned {
+			partitioned[i] = make(map[string]int)
+		}
 
-	for data := range intermediatteData {
 		for key, value := range data {
-			aggregatedData[key] += value 
+			idx := hash(key) % len(reduceChans)
+			partitioned[idx][key] += value 
+		}
+
+		for i, ch := range reduceChans {
+			if len(partitioned[i]) > 0 {
+				ch <- partitioned[i]
+			}
 		}
 	}
 
-	reduceTasks <- aggregatedData
-} 
+	for _, ch := range reduceChans {
+		close(ch)
+	}
+}
+
+func reducer(reduceTasks <-chan map[string]int, wg *sync.WaitGroup) {
+	defer wg.Done()
+	finalCounts := make(map[string]int)
+
+	for task := range reduceTasks {
+		for word, count := range task {
+			finalCounts[word] += count 
+		}	
+	}
+
+	for word, count := range finalCounts {
+		fmt.Printf("%s: %d\n", word, count)
+	}
+}
+
+func hash(s string) int {
+	h := 0
+	for _, c := range s {
+		h = h*31 + int(c)
+	}
+	if h < 0 {
+		h = -h 
+	}	
+	return h
+}

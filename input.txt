@@ -1,0 +1,7 @@
+hello world hello
+golang is fun
+hello golang world
+fun with golang and hello
+mapreduce is interesting
+world of golang
+
